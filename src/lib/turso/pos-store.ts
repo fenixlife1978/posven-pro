@@ -968,6 +968,16 @@ export async function applyDebtPaymentTransaction(params: {
   });
 }
 
+function outstandingDebtUSD(debt:any):number {
+  const saldo=Number(debt?.saldoUSD);
+  if(Number.isFinite(saldo)&&saldo>0.001) return saldo;
+  if(String(debt?.estado||'').toLowerCase()==='pagada') return 0;
+  const monto=Number(debt?.montoUSD);
+  const abonado=Number(debt?.abonadoUSD)||0;
+  if(Number.isFinite(monto)&&monto>0) return Math.max(0,monto-Math.max(0,abonado));
+  return 0;
+}
+
 async function applyGlobalPayment(params:any, collection:'cxc'|'cxp'){
   assertTursoReady();
   const {operationId,provider,customerName,customerCedula,amountUSD,amountBS,payment,paymentParts,journal,terminalId}=params;
@@ -1009,20 +1019,22 @@ async function applyGlobalPayment(params:any, collection:'cxc'|'cxp'){
       });
       docs = found.rows.map(rowFromDb);
     }
-    docs = docs.filter((d:any)=>(Number(d?.saldoUSD)||0)>0.001&&d?.estado!=='pagada');
+    docs = docs.filter((d:any)=>outstandingDebtUSD(d)>0.001);
     let remCents=Math.max(0,Math.round(Number(amountUSD)*100));
     let remBS=Number(amountBS)>0?Number(amountBS):Number(amountUSD)*(Number(payment?.tasaAplicada)||0);
     let appliedUSD=0, appliedBS=0; const debts:any[]=[]; const statements:TursoStatement[]=[];
     for(const d of docs){
       if(remCents<=0) break;
-      const debtCents=Math.max(0,Math.round((Number(d.saldoUSD)||0)*100));
+      const debtCents=Math.max(0,Math.round(outstandingDebtUSD(d)*100));
       const pagoCents=Math.min(debtCents,remCents); if(pagoCents<=0) continue;
       const pago=pagoCents/100;
       const tasa=Number(payment?.tasaAplicada)||0; const pagoBS=Math.min(remBS,pago*tasa);
       remCents-=pagoCents; remBS=Math.max(0,remBS-pagoBS);
       const h=[...(Array.isArray(d.historialPagos)?d.historialPagos:[])];
       h.push(clean({...payment,id:receiptId,reciboId:receiptId,terminalId:collection==='cxc'?(terminalForOperation||payment?.terminalId):undefined,montoUSD:pago,montoBS:pagoBS}));
-      const updated={...d,abonadoUSD:(Number(d.abonadoUSD)||0)+pago,saldoUSD:Math.max(0,(Number(d.saldoUSD)||0)-pago),estado:(Number(d.saldoUSD)-pago)<=0.001?'pagada':'parcial',historialPagos:h};
+      const saldoAnterior=outstandingDebtUSD(d);
+      const nuevoSaldo=Math.max(0,saldoAnterior-pago);
+      const updated={...d,abonadoUSD:(Number(d.abonadoUSD)||0)+pago,saldoUSD:nuevoSaldo,estado:nuevoSaldo<=0.001?'pagada':'parcial',historialPagos:h};
       statements.push(rowStatement(collection,updated)); debts.push({...updated,appliedUSD:pago,appliedBS:pagoBS}); appliedUSD+=pago; appliedBS+=pagoBS;
     }
     if(appliedUSD<=0.000001) throw new Error('No hay saldo pendiente para registrar este pago.');
