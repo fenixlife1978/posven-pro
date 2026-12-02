@@ -120,6 +120,8 @@ export default function LicoreriaPOS() {
       const target = event.target as HTMLElement | null;
       const button = target?.closest('button');
       if (!button) return;
+      // Abrir PAGO GLOBAL no registra dinero: permitir toques rápidos/reintentos.
+      if (button.hasAttribute('data-allow-rapid-click')) return;
       const label = String(button.innerText || button.getAttribute('aria-label') || '').toUpperCase();
       const critical = /REGISTR|GUARDAR|PROCESAR|CONFIRMAR|ASENTAR|PAGAR|PAGO|LIQUIDAR|ANULAR|ELIMINAR|DEVOLVER|DEVOLUCIÓN|CARGAR A CARTERA|GUARDAR Y CARGAR|TERMINAR/.test(label);
       if (!critical) return;
