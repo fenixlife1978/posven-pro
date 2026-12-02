@@ -1123,6 +1123,16 @@ export async function applyDebtPaymentTransaction(params: {
   });
 }
 
+function outstandingCustomerDebtUSD(debt:any):number {
+  const saldo=Number(debt?.saldoUSD);
+  if(Number.isFinite(saldo)&&saldo>0.001) return saldo;
+  if(String(debt?.estado||'').toLowerCase()==='pagada') return 0;
+  const monto=Number(debt?.montoUSD);
+  const abonado=Number(debt?.abonadoUSD)||0;
+  if(Number.isFinite(monto)&&monto>0) return Math.max(0,monto-Math.max(0,abonado));
+  return 0;
+}
+
 async function applyGlobalPayment(params:any, collection:'cxc'|'cxp'){
   assertTursoReady();
   const {operationId,provider,customerName,customerCedula,amountUSD,amountBS,payment,paymentParts,journal,terminalId}=params;
@@ -1173,7 +1183,9 @@ async function applyGlobalPayment(params:any, collection:'cxc'|'cxp'){
     }
     const tasaAplicada=Number(payment?.tasaAplicada)||0;
     const esPagoBsCxp=collection==='cxp'&&['efectivo_bs','pagomovil'].includes(String(payment?.metodo||'').toLowerCase())&&Number(amountBS)>0&&tasaAplicada>0;
-    docs = docs.filter((d:any)=>(Number(d?.saldoUSD)||0)>(collection==='cxp'?0.000001:0.001)&&d?.estado!=='pagada');
+    docs = docs.filter((d:any)=>collection==='cxc'
+      ? outstandingCustomerDebtUSD(d)>0.001
+      : (Number(d?.saldoUSD)||0)>0.000001&&d?.estado!=='pagada');
     let remCents=esPagoBsCxp?0:Math.max(0,Math.round(Number(amountUSD)*100));
     let remBS=collection==='cxp'
       ? (Number(amountBS)>0?Math.round((Number(amountBS)+Number.EPSILON)*100)/100:Number(amountUSD)*tasaAplicada)
@@ -1181,7 +1193,9 @@ async function applyGlobalPayment(params:any, collection:'cxc'|'cxp'){
     let appliedUSD=0, appliedBS=0; const debts:any[]=[]; const statements:TursoStatement[]=[];
     for(const d of docs){
       if(esPagoBsCxp ? remBS<=0.0000005 : remCents<=0) break;
-      const saldo=Math.max(0,Number(d.saldoUSD)||0);
+      const saldo=collection==='cxc'
+        ? outstandingCustomerDebtUSD(d)
+        : Math.max(0,Number(d.saldoUSD)||0);
       const debtCents=Math.max(0,Math.round(saldo*100));
       const debtBS=Math.round((saldo*tasaAplicada+Number.EPSILON)*100)/100;
       const pagoBS=esPagoBsCxp
@@ -1212,7 +1226,7 @@ async function applyGlobalPayment(params:any, collection:'cxc'|'cxp'){
           ? Math.round(((Number(d.abonadoUSD)||0)+pago+Number.EPSILON)*1000000)/1000000
           : (Number(d.abonadoUSD)||0)+pago,
         saldoUSD:saldoFinal,
-        estado:esPagoBsCxp ? (saldoFinal===0?'pagada':'parcial') : ((Number(d.saldoUSD)-pago)<=0.001?'pagada':'parcial'),
+        estado:esPagoBsCxp ? (saldoFinal===0?'pagada':'parcial') : (saldoFinal<=0.001?'pagada':'parcial'),
         historialPagos:h
       };
       statements.push(rowStatement(collection,updated)); debts.push({...updated,appliedUSD:pago,appliedBS:pagoBS}); appliedUSD+=pago; appliedBS+=pagoBS;
