@@ -133,6 +133,19 @@ function findDebtsByCedula(deudas: any[], cedula: string): any[] {
 /**
  * Extrae el tipo de documento (V-, J-, etc.) de una cédula
  */
+
+/** Saldo real pendiente: prioriza saldoUSD y recupera el saldo desde monto-abonado
+ * cuando los registros históricos no tengan saldoUSD consistente. */
+function getOutstandingDebtUSD(debt: any): number {
+  const saldo = Number(debt?.saldoUSD);
+  if (Number.isFinite(saldo) && saldo > 0.001) return saldo;
+  if (String(debt?.estado || '').toLowerCase() === 'pagada') return 0;
+  const monto = Number(debt?.montoUSD);
+  const abonado = Number(debt?.abonadoUSD) || 0;
+  if (Number.isFinite(monto) && monto > 0) return Math.max(0, monto - Math.max(0, abonado));
+  return 0;
+}
+
 function extractDocType(cedula: string): string {
   const match = cedula.match(/^([A-Z]-?)/);
   return match ? match[1].replace('-', '').trim() + '-' : 'V-';
@@ -649,11 +662,16 @@ export default function SalesModule({ state, updateState }: { state: AppState, u
   };
 
   const handleOpenGlobalCreditPayment = (clientName: string, debts: Debt[]) => {
+    // Una sola factura pendiente también habilita el pago global.
+    // El saldo se reconstruye desde monto-abonado cuando saldoUSD falta o está en cero.
     const activeDebts = debts
-      .filter(d => d.estado !== 'pagada' && (Number(d.saldoUSD) || 0) > 0.001)
+      .filter(d => getOutstandingDebtUSD(d) > 0.001)
       .sort((a, b) => a.fecha.localeCompare(b.fecha) || a.id.localeCompare(b.id));
-    if (activeDebts.length === 0) return;
-    const totalUSD = activeDebts.reduce((sum, d) => sum + (Number(d.saldoUSD) || 0), 0);
+    if (activeDebts.length === 0) {
+      toast({ title: 'Sin saldo pendiente', description: 'Este cliente no tiene facturas con saldo por cobrar.', variant: 'destructive' });
+      return;
+    }
+    const totalUSD = activeDebts.reduce((sum, d) => sum + getOutstandingDebtUSD(d), 0);
     if (totalUSD <= 0.001) return;
     const cedulaMatch = String(activeDebts[0]?.cliente || '').match(/\[([^\]]+)\]\s*$/);
     setGlobalCreditCustomer({
@@ -789,7 +807,7 @@ export default function SalesModule({ state, updateState }: { state: AppState, u
     (creditDebts || []).forEach(debt => {
       const name = debt.cliente || 'DESCONOCIDO';
       if (!groups[name]) groups[name] = { totalUSD: 0, debts: [] };
-      groups[name].totalUSD += Number(debt.saldoUSD) || 0;
+      groups[name].totalUSD += getOutstandingDebtUSD(debt);
       groups[name].debts.push(debt);
     });
     return groups;
@@ -1409,9 +1427,11 @@ export default function SalesModule({ state, updateState }: { state: AppState, u
                         <td className="text-right py-4 font-black text-status-info text-base">{Utils.fmtUSD(group.totalUSD)}</td>
                         <td className="text-right py-4 font-black text-ink">{Utils.fmtBS(group.totalUSD * state.tasa)}</td>
                         <td className="text-center py-4"><div className="flex items-center justify-center gap-2">
-                          <button onClick={() => handleOpenGlobalCreditPayment(clientName, group.debts)} className="h-10 px-3 rounded-full flex items-center justify-center gap-1.5 bg-brand-gold text-black border-2 border-brand-gold hover:bg-brand-gold-deep transition-all shadow-md font-black text-[9px] uppercase whitespace-nowrap" title="PAGO GLOBAL" aria-label="PAGO GLOBAL">
-                            <HandCoins className="w-4 h-4" /><span>PAGO GLOBAL</span>
-                          </button>
+                          {group.totalUSD > 0.001 && (
+                            <button data-allow-rapid-click="true" onClick={() => handleOpenGlobalCreditPayment(clientName, group.debts)} className="h-10 px-3 rounded-full flex items-center justify-center gap-1.5 bg-brand-gold text-black border-2 border-brand-gold hover:bg-brand-gold-deep transition-all shadow-md font-black text-[9px] uppercase whitespace-nowrap" title="PAGO GLOBAL" aria-label="PAGO GLOBAL">
+                              <HandCoins className="w-4 h-4" /><span>PAGO GLOBAL</span>
+                            </button>
+                          )}
                           <button onClick={() => setShowClientHistory(clientName)} className="w-10 h-10 rounded-full flex items-center justify-center bg-white text-status-success border-2 border-status-success/20 hover:bg-status-success hover:text-white transition-all shadow-md"><Eye className="w-5 h-5" /></button>
                         </div></td>
                       </tr>
